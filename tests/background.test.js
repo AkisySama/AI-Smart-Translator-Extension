@@ -182,3 +182,92 @@ test('related words excludes original, duplicates and malformed entries and caps
   assert.throws(() => context.normalizeRelatedWords({words: [{word: 'telegram'}]}, 'program'));
   assert.throws(() => context.normalizeRelatedWords({}, 'program'));
 });
+
+test('SSE stream preserves final chunk when data frames share one newline with [DONE]', async (t) => {
+  const moduleUrl = `data:text/javascript;base64,${Buffer.from(read('lib/ai-providers.js')).toString('base64')}`;
+  const { getAiResponse } = await import(moduleUrl);
+  const encoder = new TextEncoder();
+  const chunks = [
+    'data: {"choices":[{"delta":{"content":"{\\"field\\":\\"composition\\",\\"value\\":\\"构词"}}]}\n\n',
+    'data: {"choices":[{"delta":{"content":"说明\\"}"}}]}\ndata: [DONE]\n\n',
+  ];
+
+  t.mock.method(global, 'fetch', async () => new Response(
+    new ReadableStream({
+      start(controller) {
+        chunks.forEach((chunk) => controller.enqueue(encoder.encode(chunk)));
+        controller.close();
+      },
+    }),
+    { headers: { 'content-type': 'text/event-stream' } },
+  ));
+
+  const result = await getAiResponse('', 'key', 'model', 'prompt', 'word');
+  assert.equal(result, '{"field":"composition","value":"构词说明"}');
+});
+
+test('word streaming recovers malformed, aliased, truncated and array-valued NDJSON fields', async () => {
+  const cases = [
+    // Unescaped ASCII quotes in composition (even & odd counts)
+    '{"field":"meaning","value":"不快乐的"}\n{"field":"pos","value":"形容词"}\n{"field":"components","value":[{"text":"un-","type":"前缀","meaning":"不"},{"text":"happy","type":"词根","meaning":"快乐"}]}\n{"field":"composition","value":"由前缀 "un-" 和词根 "happy" 构成。"}',
+    '{"field":"meaning","value":"不快乐的"}\n{"field":"pos","value":"形容词"}\n{"field":"components","value":[{"text":"un-","type":"前缀","meaning":"不"}]}\n{"field":"composition","value":"由 "un- 表示否定"}',
+    // Literal newline and trailing comma inside JSON
+    '{"field":"meaning","value":"测试",}\n{"field":"pos","value":"名词"}\n{"field":"components","value":[{"text":"test","type":"词干","meaning":"测试",}]}\n{"field":"composition","value":"第一句\n第二句",}',
+    // Truncated last line missing closing quote and brace
+    '{"field":"meaning","value":"吞食"}\n{"field":"pos","value":"动词"}\n{"field":"components","value":[{"text":"de-","type":"前缀","meaning":"向下"}]}\n{"field":"composition","value":"由 de- 与 vorare 构成',
+    // Field aliases, case variations, array pos, and direct key-value object on line 4
+    '{"field":"Meaning","value":"运行；运转"}\n{"field":"part_of_speech","value":["verb","noun"]}\n{"field":"word_parts","value":[{"text":"run","type":"词干","meaning":"跑"}]}\n{"explanation":"完整词干，表示持续移动。"}',
+    // Thinking block with stray unclosed brace before valid NDJSON
+    '<think>format: {"field":"meaning"</think>\n{"field":"meaning","value":"测试"}\n{"field":"pos","value":"名词"}\n{"field":"components","value":[{"text":"test","type":"词干","meaning":"测试"}]}\n{"field":"composition","value":"完整词干"}',
+  ];
+
+  for (const raw of cases) {
+    const app = background(async (...args) => {
+      for (let i = 0; i < raw.length; i += 11) args[5](raw.slice(i, i + 11));
+      return raw;
+    });
+    const result = await app.handleTranslation('test', true);
+    assert.equal(result.type, 'word');
+    assert.ok(result.meaning);
+    assert.ok(result.pos);
+    assert.ok(result.components.length > 0);
+    assert.ok(result.composition);
+  }
+});
+
+test('word normalization degrades gracefully when only composition or pos is omitted alongside explicit components', async () => {
+  const noComposition =
+    '{"field":"meaning","value":"节奏"}\n{"field":"pos","value":"名词"}\n{"field":"components","value":[{"text":"rhythm","type":"词干","meaning":"节奏"}]}\n{"field":"composition","value":""}';
+  const app1 = background(async (...args) => { args[5](noComposition); return noComposition; });
+  const res1 = await app1.handleTranslation('rhythm', true);
+  assert.equal(res1.meaning, '节奏');
+  assert.equal(res1.pos, '名词');
+  assert.match(res1.composition, /rhythm/);
+
+  const noPosPhrase =
+    '{"field":"meaning","value":"开源"}\n{"field":"pos","value":""}\n{"field":"components","value":[{"text":"open","type":"词干","meaning":"开放"},{"text":"source","type":"词干","meaning":"来源"}]}\n{"field":"composition","value":"由 open 和 source 构成。"}';
+  const app2 = background(async (...args) => { args[5](noPosPhrase); return noPosPhrase; });
+  const res2 = await app2.handleTranslation('open source', true);
+  assert.equal(res2.pos, '短语');
+});
+
+test('incomplete streamed NDJSON preserves exact missing field error and raises temperature on retry', async () => {
+  const optionsSeen = [];
+  const truncated = '{"field":"meaning","value":"测试"}\n{"field":"pos","value":"名词"}';
+  const app = background(async (...args) => {
+    optionsSeen.push(args[6]);
+    args[5](truncated);
+    return truncated;
+  });
+
+  await assert.rejects(
+    app.handleTranslation('test', true),
+    /缺少字段：composition。/,
+  );
+  await assert.rejects(
+    app.handleTranslation('test', true, undefined, true),
+    /缺少字段：composition。/,
+  );
+  assert.equal(optionsSeen[0]?.temperature, undefined);
+  assert.equal(optionsSeen[1]?.temperature, 0.6);
+});

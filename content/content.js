@@ -1,6 +1,7 @@
 let popupElement = null;
 const popupElements = new Set();
 let triggerIconElement = null;
+let polishIconElement = null;
 let activeTranslationPort = null;
 let popupView = null;
 let typewriterQueue = Promise.resolve();
@@ -21,7 +22,7 @@ let mouseY = 0;
 // Chinese selected inside an input field can be replaced with its English translation.
 const TEXT_FIELD_TYPES = new Set(['text', 'search', 'url', 'tel']);
 const MAX_ENGLISH_SOURCE_LENGTH = 4000;
-let pendingEnglishTarget = null;
+let pendingEditableTarget = null;
 let editableSelectionAtMouseDown = null;
 
 document.addEventListener('mouseup', (event) => {
@@ -34,8 +35,7 @@ document.addEventListener('mouseup', (event) => {
   const text = selection.toString().trim();
 
   // If clicked inside our popup or trigger icon, do nothing
-  if (isInsideAnyPopup(event.target) ||
-      (triggerIconElement && triggerIconElement.contains(event.target))) {
+  if (isInsideAnyPopup(event.target) || isInsideTriggerIcon(event.target)) {
     return;
   }
 
@@ -44,9 +44,9 @@ document.addEventListener('mouseup', (event) => {
   removeTriggerIcon();
 
   const editableTarget = getEditableSelection();
-  if (editableTarget && isChineseForEnglish(editableTarget.text)) {
+  if (editableTarget) {
     if (!isSameEditableTarget(editableTarget, editableSelectionAtMouseDown)) {
-      showEnglishTriggerIcon(editableTarget, event.pageX, event.pageY);
+      showEditableIcons(editableTarget, event.pageX, event.pageY);
     }
     return;
   }
@@ -60,42 +60,75 @@ document.addEventListener('mouseup', (event) => {
     return;
   }
 
-  // If the selected text is purely numeric (including decimals, negatives, percentages, etc.), do nothing
-  if (/^[-+]?[\d,]*\.?\d+%?$/.test(text)) {
-    return;
+  const showTranslate = isEnglishForTranslation(text);
+  const showPolish = isPolishable(text);
+  const origin = getTriggerIconOrigin(event.pageX, event.pageY, (showTranslate ? 1 : 0) + (showPolish ? 1 : 0));
+  let slot = 0;
+  if (showTranslate) {
+    showTranslateIcon(text, event.pageX, event.pageY, origin);
+    slot = 1;
   }
-
-  // If the selected text contains Chinese characters, do nothing
-  const chineseCharCount = (text.match(/\p{Script=Han}/gu) || []).length;
-  if (chineseCharCount / text.length > 0.2) {
-    return;
-  }
-
-  // If the selected text is a URL, do nothing
-  if (/^(https?:\/\/|ftp:\/\/|www\.)\S+$/i.test(text) ||
-      /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(\/\S*)?$/i.test(text)) {
-    return;
-  }
-
-  // If text doesn't contain enough Latin letters, it's unlikely to be English
-  const latinCharCount = (text.match(/[a-zA-Z]/g) || []).length;
-  if (latinCharCount / text.length < 0.3) {
-    return;
-  }
-
-  // Check if text is a single word (roughly)
-  // A word shouldn't have too many spaces.
-  const isWord = text.split(/\s+/).length <= 3 && text.length < 30;
-
-  // Save selection details
-  currentSelectionText = text;
-  currentIsWord = isWord;
-  mouseX = event.pageX;
-  mouseY = event.pageY;
-
-  // Show floating trigger icon
-  showTriggerIcon(mouseX, mouseY);
+  if (showPolish) showPolishIcon(text, event.pageX, event.pageY, null, slot, origin);
 });
+
+function isUrlLike(text) {
+  return /^(https?:\/\/|ftp:\/\/|www\.)\S+$/i.test(text) ||
+    /^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}(\/\S*)?$/i.test(text);
+}
+
+function isEnglishForTranslation(text) {
+  // Purely numeric text (decimals, negatives, percentages) and URLs are skipped.
+  if (!text || /^[-+]?[\d,]*\.?\d+%?$/.test(text) || isUrlLike(text)) return false;
+  const chineseCharCount = (text.match(/\p{Script=Han}/gu) || []).length;
+  if (chineseCharCount / text.length > 0.2) return false;
+  // Text without enough Latin letters is unlikely to be English.
+  const latinCharCount = (text.match(/[a-zA-Z]/g) || []).length;
+  return latinCharCount / text.length >= 0.3;
+}
+
+// Any passage with real words can be polished into an image generation prompt.
+function isPolishable(text) {
+  const trimmed = text.trim();
+  return trimmed.length >= 2 && trimmed.length <= MAX_ENGLISH_SOURCE_LENGTH &&
+    /\p{L}/u.test(trimmed) && !isUrlLike(trimmed);
+}
+
+function hasEditableAction(text) {
+  return isChineseForEnglish(text) || isEnglishForTranslation(text.trim()) || isPolishable(text);
+}
+
+function showTranslateIcon(text, x, y, origin = null) {
+  currentSelectionText = text;
+  // A word shouldn't have too many spaces.
+  currentIsWord = text.split(/\s+/).length <= 3 && text.length < 30;
+  mouseX = x;
+  mouseY = y;
+  showTriggerIcon(x, y, translateCurrentSelection, origin ? { origin } : {});
+}
+
+function showEditableIcons(target, x, y) {
+  const showToEnglish = isChineseForEnglish(target.text);
+  const showTranslate = !showToEnglish && isEnglishForTranslation(target.text.trim());
+  const showPolish = isPolishable(target.text);
+  const count = (showToEnglish || showTranslate ? 1 : 0) + (showPolish ? 1 : 0);
+  if (!count) return;
+
+  const origin = getTriggerIconOrigin(x, y, count);
+  let slot = 0;
+  if (showToEnglish) {
+    showEnglishTriggerIcon(target, x, y, origin);
+    slot = 1;
+  } else if (showTranslate) {
+    showTranslateIcon(target.text.trim(), x, y, origin);
+    slot = 1;
+  }
+  if (showPolish) showPolishIcon(target.text, x, y, target, slot, origin);
+  pendingEditableTarget = target;
+}
+
+function isInsideTriggerIcon(target) {
+  return [triggerIconElement, polishIconElement].some((icon) => icon?.contains(target));
+}
 
 document.addEventListener('mousedown', (event) => {
   selectionAtMouseDown = window.getSelection().toString().trim();
@@ -105,9 +138,7 @@ document.addEventListener('mousedown', (event) => {
   if (!isInsideAnyPopup(event.target)) removeUnpinnedPopups();
   
   // If clicking outside trigger icon, remove it
-  if (triggerIconElement && !triggerIconElement.contains(event.target)) {
-    removeTriggerIcon();
-  }
+  if (!isInsideTriggerIcon(event.target)) removeTriggerIcon();
 });
 
 // Keyboard selections (Shift+arrows, Cmd/Ctrl+A) never fire mouseup.
@@ -119,15 +150,15 @@ document.addEventListener('keyup', (event) => {
   }
 
   const target = getEditableSelection();
-  if (!target || !isChineseForEnglish(target.text)) {
-    if (pendingEnglishTarget) removeTriggerIcon();
+  if (!target || !hasEditableAction(target.text)) {
+    if (pendingEditableTarget) removeTriggerIcon();
     return;
   }
-  if (isSameEditableTarget(target, pendingEnglishTarget)) return;
+  if (isSameEditableTarget(target, pendingEditableTarget)) return;
 
   removeTriggerIcon();
   const anchor = getEditableAnchor(target);
-  showEnglishTriggerIcon(target, anchor.x, anchor.y);
+  showEditableIcons(target, anchor.x, anchor.y);
 });
 
 function getFocusedElement() {
@@ -177,13 +208,13 @@ function getEditableAnchor(target) {
   return { x: rect.right + window.scrollX, y: rect.bottom + window.scrollY };
 }
 
-function showEnglishTriggerIcon(target, x, y) {
+function showEnglishTriggerIcon(target, x, y, origin = null) {
   showTriggerIcon(x, y, () => requestEnglishTranslation(target, x, y), {
     className: 'ai-translator-trigger-icon--to-english',
     title: '翻译成英文并替换',
     keepFocus: true,
+    origin,
   });
-  pendingEnglishTarget = target;
 }
 
 function requestEnglishTranslation(target, x, y, forceRefresh = false) {
@@ -277,17 +308,8 @@ function translateCurrentSelection() {
   requestTranslation(selectedText, isWord);
 }
 
-function showTriggerIcon(x, y, onActivate = translateCurrentSelection, options = {}) {
-  triggerIconElement = document.createElement('div');
-  triggerIconElement.className = 'ai-translator-trigger-icon';
-  if (options.className) triggerIconElement.classList.add(options.className);
-  if (options.title) {
-    triggerIconElement.title = options.title;
-    triggerIconElement.setAttribute('aria-label', options.title);
-  }
-
-  // Lucide Languages Icon SVG
-  triggerIconElement.innerHTML = `
+// Lucide "languages" icon
+const TRANSLATE_ICON_SVG = `
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
       <path d="m5 8 6 6"/>
       <path d="m4 14 6-6"/>
@@ -298,23 +320,79 @@ function showTriggerIcon(x, y, onActivate = translateCurrentSelection, options =
     </svg>
   `;
 
-  // Position slightly offset to bottom right from cursor
-  triggerIconElement.style.left = `${x + 10}px`;
-  triggerIconElement.style.top = `${y + 10}px`;
+// Lucide "wand-sparkles" icon
+const POLISH_ICON_SVG = `
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72"/>
+      <path d="m14 7 3 3"/>
+      <path d="M5 6v4"/>
+      <path d="M19 14v4"/>
+      <path d="M10 2v2"/>
+      <path d="M7 8H3"/>
+      <path d="M21 16h-4"/>
+      <path d="M11 3H9"/>
+    </svg>
+  `;
+const TRIGGER_ICON_SPACING = 40;
+
+function getTriggerIconOrigin(x, y, count = 1) {
+  const margin = 8;
+  const iconSize = 32;
+  const totalWidth = iconSize + Math.max(0, count - 1) * TRIGGER_ICON_SPACING;
+  const minLeft = window.scrollX + margin;
+  const maxLeft = Math.max(minLeft, window.scrollX + window.innerWidth - totalWidth - margin);
+  const minTop = window.scrollY + margin;
+  const maxTop = Math.max(minTop, window.scrollY + window.innerHeight - iconSize - margin);
+  return {
+    left: Math.min(Math.max(x + 10, minLeft), maxLeft),
+    top: Math.min(Math.max(y + 10, minTop), maxTop),
+  };
+}
+
+function createTriggerIcon(x, y, onActivate, options = {}) {
+  const icon = document.createElement('div');
+  icon.className = 'ai-translator-trigger-icon';
+  if (options.className) icon.classList.add(options.className);
+  if (options.title) {
+    icon.title = options.title;
+    icon.setAttribute('aria-label', options.title);
+  }
+  icon.innerHTML = options.svg || TRANSLATE_ICON_SVG;
+
+  // Position slightly offset to bottom right from cursor, side by side with other icons
+  const origin = options.origin || getTriggerIconOrigin(x, y, (options.slot || 0) + 1);
+  icon.style.left = `${origin.left + (options.slot || 0) * TRIGGER_ICON_SPACING}px`;
+  icon.style.top = `${origin.top}px`;
 
   if (options.keepFocus) {
     // Keep focus and the selection in the field the user is typing in.
-    triggerIconElement.addEventListener('mousedown', (e) => e.preventDefault());
+    icon.addEventListener('mousedown', (e) => e.preventDefault());
   }
 
-  triggerIconElement.addEventListener('click', (e) => {
+  icon.addEventListener('click', (e) => {
     e.stopPropagation();
-    // Remove the trigger icon since translation is initiated
+    // Remove the trigger icons since a request is initiated
     removeTriggerIcon();
     onActivate();
   });
 
-  document.body.appendChild(triggerIconElement);
+  document.body.appendChild(icon);
+  return icon;
+}
+
+function showTriggerIcon(x, y, onActivate = translateCurrentSelection, options = {}) {
+  triggerIconElement = createTriggerIcon(x, y, onActivate, options);
+}
+
+function showPolishIcon(text, x, y, target = null, slot = 0, origin = null) {
+  polishIconElement = createTriggerIcon(x, y, () => requestPromptPolish(text.trim(), x, y, target), {
+    className: 'ai-translator-trigger-icon--polish',
+    title: target ? '润色为生图提示词（可替换原文）' : '润色为生图提示词',
+    svg: POLISH_ICON_SVG,
+    keepFocus: !!target,
+    slot,
+    origin,
+  });
 }
 
 function requestTranslation(selectedText, isWord, forceRefresh = false, owner = popupElement) {
@@ -358,11 +436,11 @@ function requestTranslation(selectedText, isWord, forceRefresh = false, owner = 
 }
 
 function removeTriggerIcon() {
-  if (triggerIconElement) {
-    triggerIconElement.remove();
-    triggerIconElement = null;
-  }
-  pendingEnglishTarget = null;
+  triggerIconElement?.remove();
+  polishIconElement?.remove();
+  triggerIconElement = null;
+  polishIconElement = null;
+  pendingEditableTarget = null;
 }
 
 function disconnectTranslationPort(port) {
@@ -407,6 +485,11 @@ function removePopup(target = popupElement, force = false) {
   popupElements.delete(target);
   target._sizeObserver?.disconnect();
   stopLoadingIndicator(target);
+  if (target._activePort) {
+    const port = target._activePort;
+    target._activePort = null;
+    disconnectTranslationPort(port);
+  }
   target._relatedPorts?.forEach(disconnectTranslationPort);
   target.remove();
 
@@ -490,6 +573,18 @@ function clampPopupPosition(element, left, top, mode) {
     left: Math.min(Math.max(left, minLeft), maxLeft),
     top: Math.min(Math.max(top, minTop), maxTop),
   };
+}
+
+function clampPopupToViewport(element) {
+  if (!element?.isConnected || popupDragState?.element === element) return;
+  const mode = getPopupPinMode(element);
+  const isFixed = mode === POPUP_PIN_MODE_VIEWPORT || element.style.position === 'fixed';
+  const rect = element.getBoundingClientRect();
+  const left = isFixed ? rect.left : rect.left + window.scrollX;
+  const top = isFixed ? rect.top : rect.top + window.scrollY;
+  const next = clampPopupPosition(element, left, top, mode);
+  element.style.left = `${next.left}px`;
+  element.style.top = `${next.top}px`;
 }
 
 function stopPopupDrag(target = null) {
@@ -972,6 +1067,21 @@ function watchPopupSize(owner) {
   owner._sizeObserver = observer;
 }
 
+function createCloseButton(owner) {
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'ai-close-btn';
+  close.textContent = '×';
+  close.title = '关闭此窗口';
+  close.setAttribute('aria-label', '关闭此窗口');
+  close.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    removePopup(owner, true);
+  });
+  return close;
+}
+
 function createExplorationPopup(card, title) {
   const anchor = card.closest('.ai-translator-popup');
   if (!anchor || !popupElements.has(anchor)) return null;
@@ -986,18 +1096,7 @@ function createExplorationPopup(card, title) {
   const controls = document.createElement('div');
   controls.className = 'ai-popup-controls';
   controls.appendChild(createPinButton(owner));
-  const close = document.createElement('button');
-  close.type = 'button';
-  close.className = 'ai-close-btn';
-  close.textContent = '×';
-  close.title = '关闭此窗口';
-  close.setAttribute('aria-label', '关闭此窗口');
-  close.addEventListener('click', (event) => {
-    event.preventDefault();
-    event.stopPropagation();
-    removePopup(owner, true);
-  });
-  controls.appendChild(close);
+  controls.appendChild(createCloseButton(owner));
   header.append(heading, controls);
   const body = document.createElement('div');
   body.className = 'ai-exploration-body';
@@ -1100,4 +1199,147 @@ function appendTrailWord(card, word) {
     body.appendChild(view.card);
     updateWordPopupView(data, word, view);
   });
+}
+
+// Image prompt polishing: streams a natural-language prompt into its own card.
+function requestPromptPolish(source, x, y, target = null, forceRefresh = false, existingOwner = null) {
+  const owner = existingOwner || showPopup(x, y, '', true);
+  if (!owner?.isConnected) return;
+  owner.classList.add('ai-translator-popup--prompt');
+  if (owner._activePort) {
+    const previousPort = owner._activePort;
+    owner._activePort = null;
+    disconnectTranslationPort(previousPort);
+  }
+  if (existingOwner) owner.replaceChildren(createLoadingIndicator(owner));
+
+  const retry = () => requestPromptPolish(source, x, y, target, true, owner);
+  let port;
+  let view = null;
+  const finish = () => {
+    if (owner._activePort === port) owner._activePort = null;
+    disconnectTranslationPort(port);
+  };
+  const fail = (message) => {
+    finish();
+    if (!owner.isConnected) return;
+    stopLoadingIndicator(owner);
+    const error = document.createElement('div');
+    error.className = 'ai-error';
+    error.textContent = message;
+    owner.replaceChildren(error, createRetryButton(retry));
+    clampPopupToViewport(owner);
+  };
+  port = connectTranslationStream(fail);
+  if (!port) return;
+  owner._activePort = port;
+  port.onMessage.addListener((message) => {
+    if (port !== owner._activePort || !owner.isConnected) return;
+    if (message.type === 'error') { fail(message.error); return; }
+    if (message.data?.type !== 'prompt' || typeof message.data.prompt !== 'string') {
+      fail('AI 返回的数据格式异常，请重试。');
+      return;
+    }
+    const done = message.type === 'result';
+    const isFirstRender = !view;
+    if (isFirstRender) {
+      view = createPromptPopupView({ owner, target, retry });
+      stopLoadingIndicator(owner);
+      owner.replaceChildren(view.card);
+    }
+    view.prompt = message.data.prompt;
+    view.textElement.textContent = message.data.prompt;
+    view.textElement.classList.toggle('ai-typewriter-active', !done);
+    view.buttons.forEach((button) => { button.disabled = !done; });
+    if (isFirstRender || done) clampPopupToViewport(owner);
+    if (done) finish();
+  });
+  port.onDisconnect.addListener(() => {
+    if (port !== owner._activePort) return;
+    fail(globalThis.chrome?.runtime?.lastError?.message || '流式连接已中断，请重试。');
+  });
+  try {
+    port.postMessage({ action: 'polishPrompt', text: source, forceRefresh });
+  } catch (error) { fail('扩展连接已失效，请刷新页面后重试。'); }
+}
+
+function createPromptPopupView({ owner, target, retry }) {
+  const card = document.createElement('div');
+  card.className = 'ai-prompt-card';
+
+  const header = document.createElement('div');
+  header.className = 'ai-word-header';
+  const title = document.createElement('span');
+  title.className = 'ai-prompt-title';
+  title.textContent = '生图提示词';
+  const controls = document.createElement('div');
+  controls.className = 'ai-popup-controls';
+  controls.append(createPinButton(owner), createCloseButton(owner));
+  header.append(title, controls);
+
+  const textElement = document.createElement('div');
+  textElement.className = 'ai-prompt-text';
+
+  const actions = document.createElement('div');
+  actions.className = 'ai-prompt-actions';
+  const view = { type: 'prompt', card, prompt: '', textElement, buttons: [] };
+  const addAction = (label, onClick, primary = false) => {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = primary ? 'ai-prompt-action ai-prompt-action--primary' : 'ai-prompt-action';
+    button.textContent = label;
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      onClick(button);
+    });
+    actions.appendChild(button);
+    view.buttons.push(button);
+    return button;
+  };
+
+  if (target) {
+    addAction('替换原文', (button) => {
+      if (replaceEditableSelection(target, keepOuterWhitespace(target.text, view.prompt))) {
+        removePopup(owner, true);
+      } else {
+        button.textContent = '原文已改动';
+        button.disabled = true;
+      }
+    }, true);
+  }
+  addAction('复制', (button) => {
+    copyText(view.prompt).then((copied) => {
+      if (!button.isConnected) return;
+      clearTimeout(button._copyTimer);
+      button.textContent = copied ? '已复制' : '复制失败';
+      button._copyTimer = setTimeout(() => { if (button.isConnected) button.textContent = '复制'; }, 1500);
+    });
+  }, !target);
+  addAction('重新生成', retry);
+
+  card.append(header, textElement, actions);
+  return view;
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (error) {
+    // Clipboard API needs a secure, focused page; fall back to a hidden textarea.
+  }
+  const field = document.createElement('textarea');
+  field.value = text;
+  field.setAttribute('readonly', '');
+  field.style.position = 'fixed';
+  field.style.top = '0';
+  field.style.left = '0';
+  field.style.opacity = '0';
+  document.body.appendChild(field);
+  field.select();
+  let copied = false;
+  try { copied = document.execCommand('copy'); } catch (error) { /* ignore */ }
+  field.remove();
+  return copied;
 }
