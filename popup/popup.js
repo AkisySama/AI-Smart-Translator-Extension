@@ -25,6 +25,7 @@ document.addEventListener("DOMContentLoaded", () => {
   const apiUrlInput = document.getElementById("apiUrl");
   const apiKeyInput = document.getElementById("apiKey");
   const modelNameInput = document.getElementById("modelName");
+  const enablePromptPolishInput = document.getElementById("enablePromptPolish");
   const saveBtn = document.getElementById("saveBtn");
   const statusDiv = document.getElementById("status");
 
@@ -34,7 +35,18 @@ document.addEventListener("DOMContentLoaded", () => {
   let requestVersion = 0;
   let requestController;
   let debounceTimer;
+  let statusTimer;
   let currentProvider = null;
+
+  function showStatus(message) {
+    clearTimeout(statusTimer);
+    statusDiv.textContent = message;
+    statusDiv.classList.add("visible");
+    statusTimer = setTimeout(() => {
+      statusDiv.textContent = "";
+      statusDiv.classList.remove("visible");
+    }, 2000);
+  }
 
   function resetModels(message) {
     modelSelect.replaceChildren(new Option(message, ""));
@@ -160,9 +172,18 @@ document.addEventListener("DOMContentLoaded", () => {
   // Keep the edited URL and key together, including custom compatible endpoints.
   apiUrlInput.addEventListener("input", () => scheduleModels());
 
+  if (enablePromptPolishInput) {
+    enablePromptPolishInput.addEventListener("change", () => {
+      const enabled = Boolean(enablePromptPolishInput.checked);
+      chrome.storage.local.set({ enablePromptPolish: enabled }, () => {
+        showStatus(enabled ? "已开启提示词润色" : "已关闭提示词润色");
+      });
+    });
+  }
+
   // --- Init: load from storage ---
   chrome.storage.local.get(
-    ["providerSettings", "apiUrl", "apiKey", "modelName", "provider"],
+    ["providerSettings", "apiUrl", "apiKey", "modelName", "provider", "enablePromptPolish"],
     (result) => {
       // Migrate old flat format to per-provider if needed
       if (result.providerSettings) {
@@ -176,6 +197,10 @@ document.addEventListener("DOMContentLoaded", () => {
           apiKey: result.apiKey || "",
           modelName: result.modelName || "",
         };
+      }
+
+      if (enablePromptPolishInput) {
+        enablePromptPolishInput.checked = Boolean(result.enablePromptPolish);
       }
 
       const savedProvider = result.provider || "custom";
@@ -196,14 +221,10 @@ document.addEventListener("DOMContentLoaded", () => {
         apiKey: active.apiKey,
         modelName: active.modelName,
         provider: currentProvider,
+        enablePromptPolish: Boolean(enablePromptPolishInput?.checked),
       },
       () => {
-        statusDiv.textContent = "设置已保存";
-        statusDiv.classList.add("visible");
-        setTimeout(() => {
-          statusDiv.textContent = "";
-          statusDiv.classList.remove("visible");
-        }, 2000);
+        showStatus("设置已保存");
       },
     );
   });

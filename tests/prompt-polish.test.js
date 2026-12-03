@@ -62,10 +62,12 @@ class Element {
   getBoundingClientRect() { return {left: 20, top: 20, right: 340, bottom: 320, width: 320, height: 300}; }
 }
 
-function content({execCommand = () => false, clipboard = null} = {}) {
+function content({execCommand = () => false, clipboard = null, enablePromptPolish = false} = {}) {
   const body = new Element('body');
   const ports = [];
   const docListeners = {};
+  let selectionText = '';
+  let storageChanged = null;
   const document = {body, activeElement: null, execCommand,
     addEventListener(event, fn) { docListeners[event] = fn; }, removeEventListener() {},
     createElement: tag => {
@@ -80,14 +82,20 @@ function content({execCommand = () => false, clipboard = null} = {}) {
     ports.push(port);
     return port;
   };
+  const storage = {
+    local: {get(_keys, cb) { cb({enablePromptPolish}); }},
+    onChanged: {addListener(fn) { storageChanged = fn; }},
+  };
   const context = vm.createContext({document, setTimeout, clearTimeout,
     navigator: clipboard ? {clipboard} : {},
     InputEvent: class { constructor(type, init) { Object.assign(this, {type}, init); } },
     window: {innerHeight: 800, innerWidth: 1000, scrollX: 0, scrollY: 0, matchMedia: () => ({matches: true}),
-      getSelection: () => ({toString: () => ''})},
-    chrome: {runtime: {connect}}});
+      getSelection: () => ({toString: () => selectionText})},
+    chrome: {runtime: {connect}, storage}});
   vm.runInContext(read('content/content.js'), context);
-  return {context, document, docListeners, body, ports};
+  return {context, document, docListeners, body, ports,
+    setSelection: text => { selectionText = text; },
+    setPromptPolishEnabled: enabled => storageChanged?.({enablePromptPolish: {newValue: enabled}}, 'local')};
 }
 
 const buttons = popup => popup.querySelectorAll('.ai-prompt-action');
@@ -142,8 +150,43 @@ test('page selections get a copy-only card and errors offer a retry', () => {
   assert.deepEqual(buttons(popup).map(button => button.textContent), ['复制', '重新生成']);
 });
 
+test('prompt polish icon is disabled by default and reacts live to storage changes', () => {
+  const {document, docListeners, body, setSelection, setPromptPolishEnabled} = content();
+
+  setSelection('赛博朋克城市夜景');
+  docListeners.mouseup({target: body, pageX: 40, pageY: 40});
+  assert.equal(body.querySelectorAll('.ai-translator-trigger-icon').length, 0);
+
+  setSelection('a cat on a sofa');
+  docListeners.mouseup({target: body, pageX: 40, pageY: 40});
+  let icons = body.querySelectorAll('.ai-translator-trigger-icon');
+  assert.equal(icons.length, 1);
+  assert.equal(icons[0].matches('.ai-translator-trigger-icon--polish'), false);
+
+  const field = new Element('TEXTAREA');
+  Object.assign(field, {value: '一只猫', selectionStart: 0, selectionEnd: 3,
+    getBoundingClientRect: () => ({left: 20, top: 20, right: 200, bottom: 60, width: 180, height: 40})});
+  body.appendChild(field);
+  document.activeElement = field;
+  docListeners.keyup({key: 'ArrowRight'});
+  icons = body.querySelectorAll('.ai-translator-trigger-icon');
+  assert.equal(icons.length, 1);
+  assert.equal(icons[0].matches('.ai-translator-trigger-icon--to-english'), true);
+
+  setPromptPolishEnabled(true);
+  document.activeElement = null;
+  setSelection('赛博朋克城市夜景');
+  docListeners.mouseup({target: body, pageX: 60, pageY: 60});
+  icons = body.querySelectorAll('.ai-translator-trigger-icon');
+  assert.equal(icons.length, 1);
+  assert.equal(icons[0].matches('.ai-translator-trigger-icon--polish'), true);
+
+  setPromptPolishEnabled(false);
+  assert.equal(body.querySelectorAll('.ai-translator-trigger-icon--polish').length, 0);
+});
+
 test('keyboard selection keeps single-char Chinese translation and clamps side-by-side icons inside viewport', () => {
-  const {document, docListeners, body} = content();
+  const {document, docListeners, body} = content({enablePromptPolish: true});
   const field = new Element('TEXTAREA');
   Object.assign(field, {value: '猫和狗', selectionStart: 0, selectionEnd: 1,
     getBoundingClientRect: () => ({left: 880, top: 750, right: 995, bottom: 790, width: 115, height: 40})});

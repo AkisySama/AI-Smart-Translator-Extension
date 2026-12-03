@@ -2,6 +2,7 @@ let popupElement = null;
 const popupElements = new Set();
 let triggerIconElement = null;
 let polishIconElement = null;
+let promptPolishEnabled = false;
 let activeTranslationPort = null;
 let popupView = null;
 let typewriterQueue = Promise.resolve();
@@ -24,6 +25,26 @@ const TEXT_FIELD_TYPES = new Set(['text', 'search', 'url', 'tel']);
 const MAX_ENGLISH_SOURCE_LENGTH = 4000;
 let pendingEditableTarget = null;
 let editableSelectionAtMouseDown = null;
+
+function initPromptPolishSetting() {
+  const storage = globalThis.chrome?.storage;
+  if (typeof storage?.local?.get === 'function') {
+    storage.local.get(['enablePromptPolish'], (result) => {
+      promptPolishEnabled = Boolean(result?.enablePromptPolish);
+      if (!promptPolishEnabled) removePolishIcon();
+    });
+  }
+  if (typeof storage?.onChanged?.addListener === 'function') {
+    storage.onChanged.addListener((changes, areaName) => {
+      if (areaName && areaName !== 'local') return;
+      if (!Object.prototype.hasOwnProperty.call(changes, 'enablePromptPolish')) return;
+      promptPolishEnabled = Boolean(changes.enablePromptPolish.newValue);
+      if (!promptPolishEnabled) removePolishIcon();
+    });
+  }
+}
+
+initPromptPolishSetting();
 
 document.addEventListener('mouseup', (event) => {
   if (popupDragState) {
@@ -61,8 +82,10 @@ document.addEventListener('mouseup', (event) => {
   }
 
   const showTranslate = isEnglishForTranslation(text);
-  const showPolish = isPolishable(text);
-  const origin = getTriggerIconOrigin(event.pageX, event.pageY, (showTranslate ? 1 : 0) + (showPolish ? 1 : 0));
+  const showPolish = promptPolishEnabled && isPolishable(text);
+  const count = (showTranslate ? 1 : 0) + (showPolish ? 1 : 0);
+  if (!count) return;
+  const origin = getTriggerIconOrigin(event.pageX, event.pageY, count);
   let slot = 0;
   if (showTranslate) {
     showTranslateIcon(text, event.pageX, event.pageY, origin);
@@ -94,7 +117,8 @@ function isPolishable(text) {
 }
 
 function hasEditableAction(text) {
-  return isChineseForEnglish(text) || isEnglishForTranslation(text.trim()) || isPolishable(text);
+  return isChineseForEnglish(text) || isEnglishForTranslation(text.trim()) ||
+    (promptPolishEnabled && isPolishable(text));
 }
 
 function showTranslateIcon(text, x, y, origin = null) {
@@ -109,7 +133,7 @@ function showTranslateIcon(text, x, y, origin = null) {
 function showEditableIcons(target, x, y) {
   const showToEnglish = isChineseForEnglish(target.text);
   const showTranslate = !showToEnglish && isEnglishForTranslation(target.text.trim());
-  const showPolish = isPolishable(target.text);
+  const showPolish = promptPolishEnabled && isPolishable(target.text);
   const count = (showToEnglish || showTranslate ? 1 : 0) + (showPolish ? 1 : 0);
   if (!count) return;
 
@@ -435,11 +459,16 @@ function requestTranslation(selectedText, isWord, forceRefresh = false, owner = 
   } catch (error) { fail('扩展连接已失效，请刷新页面后重试。'); }
 }
 
+function removePolishIcon() {
+  polishIconElement?.remove();
+  polishIconElement = null;
+  if (!triggerIconElement) pendingEditableTarget = null;
+}
+
 function removeTriggerIcon() {
   triggerIconElement?.remove();
-  polishIconElement?.remove();
   triggerIconElement = null;
-  polishIconElement = null;
+  removePolishIcon();
   pendingEditableTarget = null;
 }
 

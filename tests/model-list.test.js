@@ -3,10 +3,10 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync(require('node:path').join(__dirname, '../popup/popup.js'), 'utf8');
-function setup(fetch) {
+function setup(fetch, initialStorage = {}) {
   const elements = {};
-  for (const id of ['providerBtns', 'apiUrl', 'apiKey', 'modelName', 'saveBtn', 'status', 'modelSelect', 'modelStatus', 'refreshModels']) {
-    elements[id] = { value: '', classList: { add() {}, remove() {} }, handlers: {},
+  for (const id of ['providerBtns', 'apiUrl', 'apiKey', 'modelName', 'enablePromptPolish', 'saveBtn', 'status', 'modelSelect', 'modelStatus', 'refreshModels']) {
+    elements[id] = { value: '', checked: false, classList: { add() {}, remove() {} }, handlers: {},
       addEventListener(event, fn) { this.handlers[event] = fn; }, querySelectorAll() { return []; }, focus() {},
       replaceChildren(...items) { this.options = items; }, add(item) { this.options.push(item); } };
   }
@@ -17,7 +17,7 @@ function setup(fetch) {
     setTimeout(fn) { timers.set(++next, fn); return next; }, clearTimeout(id) { timers.delete(id); },
     document: { addEventListener(_, fn) { init = fn; }, getElementById(id) { return elements[id]; } },
     chrome: { storage: { local: {
-      get(_, cb) { cb({ provider: 'custom', providerSettings: { custom: { apiUrl: 'https://example.com/v1/chat/completions', apiKey: 'test-key', modelName: 'saved-model' } } }); },
+      get(_, cb) { cb({ provider: 'custom', providerSettings: { custom: { apiUrl: 'https://example.com/v1/chat/completions', apiKey: 'test-key', modelName: 'saved-model' } }, ...initialStorage }); },
       set(value, cb) { saved = value; cb(); }
     } } }
   });
@@ -61,4 +61,15 @@ test('editing credentials discards an older response', async () => {
   await pending;
   assert.equal(app.elements.modelSelect.disabled, true);
   assert.equal(app.elements.modelSelect.options.some(item => item.value === 'old-model'), false);
+});
+test('prompt polish option defaults to off, saves immediately on toggle, and persists on save', () => {
+  const app = setup();
+  assert.equal(app.elements.enablePromptPolish.checked, false);
+  app.elements.enablePromptPolish.checked = true;
+  app.elements.enablePromptPolish.handlers.change();
+  assert.deepEqual({ ...app.saved() }, { enablePromptPolish: true });
+  assert.equal(app.elements.status.textContent, '已开启提示词润色');
+  app.elements.saveBtn.handlers.click();
+  assert.equal(app.saved().enablePromptPolish, true);
+  assert.equal(setup(undefined, { enablePromptPolish: true }).elements.enablePromptPolish.checked, true);
 });
